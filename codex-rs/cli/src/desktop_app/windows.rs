@@ -13,6 +13,9 @@ pub async fn run_windows_app_open_or_install(
 ) -> anyhow::Result<()> {
     let workspace_path = workspace.display().to_string();
     let display_workspace = display_workspace_path(&workspace);
+    if let Some(warning) = onedrive_workspace_warning(&workspace) {
+        eprintln!("{warning}");
+    }
     if codex_app_is_installed().await? {
         eprintln!("Opening Codex Desktop workspace {display_workspace}...");
         open_url(&codex_new_thread_url(&workspace_path)).await?;
@@ -81,10 +84,36 @@ fn display_workspace_path(workspace: &Path) -> String {
     }
 }
 
+fn onedrive_workspace_warning(workspace: &Path) -> Option<String> {
+    if workspace_has_onedrive_component(workspace) {
+        Some(format!(
+            "warning: workspace {} appears to be inside OneDrive. Cloud-synced folders can make Git, worktrees, and node_modules slow or fragile; consider using a non-synced development folder for active Codex projects.",
+            display_workspace_path(workspace)
+        ))
+    } else {
+        None
+    }
+}
+
+fn workspace_has_onedrive_component(workspace: &Path) -> bool {
+    workspace.components().any(|component| {
+        let std::path::Component::Normal(name) = component else {
+            return false;
+        };
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        let name = name.to_ascii_lowercase();
+        name == "onedrive" || name.starts_with("onedrive -")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::codex_new_thread_url;
     use super::display_workspace_path;
+    use super::onedrive_workspace_warning;
+    use super::workspace_has_onedrive_component;
     use pretty_assertions::assert_eq;
     use std::path::Path;
 
@@ -126,5 +155,38 @@ mod tests {
             codex_new_thread_url(r"\\?\C:\Users\akuma\repos\koba"),
             r"codex://threads/new?path=%5C%5C%3F%5CC%3A%5CUsers%5Cakuma%5Crepos%5Ckoba"
         );
+    }
+
+    #[test]
+    fn workspace_has_onedrive_component_detects_consumer_folder() {
+        assert!(workspace_has_onedrive_component(Path::new(
+            r"C:\Users\akuma\OneDrive\Documents\New project"
+        )));
+    }
+
+    #[test]
+    fn workspace_has_onedrive_component_detects_organization_folder() {
+        assert!(workspace_has_onedrive_component(Path::new(
+            r"F:\OneDrive - Example Org\Documents\New project"
+        )));
+    }
+
+    #[test]
+    fn workspace_has_onedrive_component_ignores_unrelated_component_names() {
+        assert!(!workspace_has_onedrive_component(Path::new(
+            r"C:\Users\akuma\code\onedrive-helper"
+        )));
+    }
+
+    #[test]
+    fn onedrive_workspace_warning_mentions_active_project_risk() {
+        let warning = onedrive_workspace_warning(Path::new(
+            r"\\?\C:\Users\akuma\OneDrive\Documents\New project",
+        ))
+        .expect("OneDrive workspace should warn");
+
+        assert!(warning.contains("inside OneDrive"));
+        assert!(warning.contains("Git, worktrees, and node_modules"));
+        assert!(warning.contains(r"C:\Users\akuma\OneDrive\Documents\New project"));
     }
 }
